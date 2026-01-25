@@ -25,6 +25,11 @@ dtb-$(CONFIG_ARCH_QCOM)	+= ipq9574-rdp449.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= ipq9574-rdp453.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= ipq9574-rdp454.dtb
 
+lemans-addons-amr-dtbs:= lemans-amr.dtb lemans-addons-amr.dtbo
+
+dtb-$(CONFIG_ARCH_QCOM) += lemans-addons-amr.dtb
+dtb-$(CONFIG_ARCH_QCOM) += lemans-amr.dtb
+
 monaco-addons-monza-dtbs:= monaco-monza.dtb monaco-addons-monza.dtbo
 
 dtb-$(CONFIG_ARCH_QCOM)	+= monaco-addons-monza.dtb
@@ -128,6 +133,8 @@ dtb-$(CONFIG_ARCH_QCOM)	+= qcs6490-addons-rb3gen2-vision-mezz.dtb
 dtb-$(CONFIG_ARCH_QCOM) += qcs6490-addons-rb3gen2-vision-mezz-hsp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= qcs6490-rb3gen2.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= qcs6490-rb3gen2-vision-mezzanine.dtb
+dtb-$(CONFIG_ARCH_QCOM) += talos-addons-evk.dtb
+dtb-$(CONFIG_ARCH_QCOM) += talos-evk.dtb
 
 qcs8275-addons-iq-8275-evk-dtbs:= qcs8275-iq-8275-evk.dtb qcs8275-addons-iq-8275-evk.dtbo
 
@@ -341,6 +348,9 @@ dtb-$(CONFIG_ARCH_QCOM)	+= x1e80100-crd.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= x1e80100-addons-qcp.dtb
 dtb-$(CONFIG_ARCH_QCOM)	+= x1e80100-qcp.dtb
 dtb-$(CONFIG_ARCH_QCOM) += qcs6490-thundercomm-rubikpi3.dtb
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1.dtb
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1-hdmi.dtb
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1-lvds.dtb
 
 # External overlays
 dtb-$(CONFIG_ARCH_QCOM) += qcs6490-addons-rb3gen2-video-mezz-ovl.dtb
@@ -439,6 +449,27 @@ monaco-addons-monza-ovl-dtbs := \
     monaco-monza-camera.dtbo \
     qcs8300-video.dtbo \
     qcs8300-graphics.dtbo
+
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1-ovl.dtb
+qcs6490-aom2721-a1-ovl-dtbs := \
+    qcs6490-aom2721-a1.dtb \
+    qcm6490-graphics.dtbo \
+    qcm6490-camera-aom2721-a1.dtbo \
+    qcm6490-video.dtbo
+
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1-hdmi-ovl.dtb
+qcs6490-aom2721-a1-hdmi-ovl-dtbs := \
+    qcs6490-aom2721-a1-hdmi.dtb \
+    qcm6490-graphics.dtbo \
+    qcm6490-camera-aom2721-a1.dtbo \
+    qcm6490-video.dtbo
+
+dtb-$(CONFIG_ARCH_QCOM) += qcs6490-aom2721-a1-lvds-ovl.dtb
+qcs6490-aom2721-a1-lvds-ovl-dtbs := \
+    qcs6490-aom2721-a1-lvds.dtb \
+    qcm6490-graphics.dtbo \
+    qcm6490-camera-aom2721-a1.dtbo \
+    qcm6490-video.dtbo
 
 dtb-$(CONFIG_ARCH_QCOM)	+= combined-dtb.dtb
 

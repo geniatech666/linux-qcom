@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
+ * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2021-2024, Qualcomm Innovation Center, Inc. All rights reserved.
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
@@ -871,7 +873,7 @@ int tpg_1_3_layer_init(struct tpg_hw *hw)
 	/* Store the debugfs root directory */
 	hw->debugfs_root = debugfs_create_dir(dir_name, NULL);
 	if (!hw->debugfs_root) {
-		CAM_ERR(CAM_TPG, "Debug fs could not create directory");
+		CAM_ERR(CAM_TPG, "Debugfs could not create directory '%s'", dir_name);
 		return -ENOENT;
 	}
 
