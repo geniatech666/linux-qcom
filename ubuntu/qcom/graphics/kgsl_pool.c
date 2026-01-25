@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #include <asm/cacheflush.h>
 #include <linux/debugfs.h>
 #include <linux/highmem.h>
 #include <linux/mempool.h>
+#include <linux/mm.h>
 #include <linux/of.h>
 #include <linux/scatterlist.h>
 #include <linux/version.h>
@@ -17,6 +18,7 @@
 #include "kgsl_pool.h"
 #include "kgsl_sharedmem.h"
 #include "kgsl_trace.h"
+#include "kgsl_util.h"
 
 #ifdef CONFIG_QCOM_KGSL_SORT_POOL
 
@@ -561,7 +563,7 @@ done:
 	kgsl_zero_page(page, order, dev);
 
 	for (j = 0; j < (*page_size >> PAGE_SHIFT); j++) {
-		p = nth_page(page, j);
+		p = kgsl_nth_page(page, j);
 		pages[pcount] = p;
 		pcount++;
 	}
@@ -623,22 +625,6 @@ kgsl_pool_shrink_count_objects(struct shrinker *shrinker,
 	 */
 	return kgsl_pool_size_nonreserved();
 }
-
-#if (KERNEL_VERSION(6, 7, 0) <= LINUX_VERSION_CODE)
-
-static struct shrinker *kgsl_pool_shrinker;
-
-#else
-
-/* Shrinker callback data*/
-static struct shrinker kgsl_pool_shrinker = {
-	.count_objects = kgsl_pool_shrink_count_objects,
-	.scan_objects = kgsl_pool_shrink_scan_objects,
-	.seeks = DEFAULT_SEEKS,
-	.batch = 0,
-};
-
-#endif
 
 int kgsl_pool_reserved_get(void *data, u64 *val)
 {
