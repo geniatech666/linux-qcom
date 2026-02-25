@@ -41,6 +41,20 @@ static struct snd_soc_dapm_widget sc8280xp_dapm_widgets[] = {
 	SND_SOC_DAPM_SPK("DP7 Jack", NULL),
 };
 
+static struct snd_soc_dapm_widget qcs6490_rubikpi3_dapm_widgets[] = {
+       SND_SOC_DAPM_HP("Headphone Jack", NULL),
+       SND_SOC_DAPM_MIC("Mic Jack", NULL),
+       SND_SOC_DAPM_PINCTRL("MI2S_PINCTRL", "mi2s_active", "mi2s_sleep"),
+};
+
+static struct snd_soc_dapm_route qcs6490_rubikpi3_dapm_routes[] = {
+       {"HPOL", NULL, "MI2S_PINCTRL"},
+       {"HPOR", NULL, "MI2S_PINCTRL"},
+       {"DMIC", NULL, "MI2S_PINCTRL"},
+       {"MIC1", NULL, "MI2S_PINCTRL"},
+       {"MIC2", NULL, "MI2S_PINCTRL"},
+};
+
 static struct snd_soc_dapm_widget qcs9100_dapm_widgets[] = {
 	SND_SOC_DAPM_PINCTRL("MI2S_PINCTRL", "mi2s_active", "mi2s_sleep"),
 };
@@ -69,6 +83,13 @@ static struct snd_soc_common qcs9100_priv_data = {
 	.num_dapm_routes = ARRAY_SIZE(qcs9100_dapm_routes),
 };
 
+static struct snd_soc_common lemans_amr_priv_data = {
+       .driver_name = "sa8775p",
+       .dapm_widgets = sc8280xp_dapm_widgets,
+       .num_dapm_widgets = ARRAY_SIZE(sc8280xp_dapm_widgets),
+       .jack_enable = true,
+};
+
 static struct snd_soc_common qcm6490_priv_data = {
 	.driver_name = "qcm6490",
 	.dapm_widgets = sc8280xp_dapm_widgets,
@@ -80,6 +101,15 @@ static struct snd_soc_common qcs6490_priv_data = {
 	.driver_name = "qcm6490",
 	.dapm_widgets = sc8280xp_dapm_widgets,
 	.num_dapm_widgets = ARRAY_SIZE(sc8280xp_dapm_widgets),
+};
+
+static struct snd_soc_common qcs6490_rubikpi3_data = {
+	.driver_name = "qcm6490",
+	.dapm_widgets = qcs6490_rubikpi3_dapm_widgets,
+	.num_dapm_widgets = ARRAY_SIZE(qcs6490_rubikpi3_dapm_widgets),
+	.dapm_routes = qcs6490_rubikpi3_dapm_routes,
+	.num_dapm_routes = ARRAY_SIZE(qcs6490_rubikpi3_dapm_routes),
+	.jack_enable = true,
 };
 
 static struct snd_soc_common qcs8275_priv_data = {
@@ -203,10 +233,8 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
 					SNDRV_PCM_HW_PARAM_RATE);
 	struct snd_interval *channels = hw_param_interval(params,
 					SNDRV_PCM_HW_PARAM_CHANNELS);
-	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
 
 	rate->min = rate->max = 48000;
-	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
 	channels->min = 2;
 	channels->max = 2;
 	switch (cpu_dai->id) {
@@ -338,9 +366,11 @@ static const struct of_device_id snd_sc8280xp_dt_match[] = {
 	{.compatible = "qcom,qcm6490-idp-sndcard", .data = &qcm6490_priv_data},
 	{.compatible = "qcom,qcs615-sndcard", .data = &qcs615_priv_data},
 	{.compatible = "qcom,qcs6490-rb3gen2-sndcard", .data = &qcs6490_priv_data},
+	{.compatible = "qcom,qcs6490-rubikpi3-sndcard", .data = &qcs6490_rubikpi3_data},
 	{.compatible = "qcom,qcs8275-sndcard", .data = &qcs8275_priv_data},
 	{.compatible = "qcom,qcs9075-sndcard", .data = &qcs9100_priv_data},
 	{.compatible = "qcom,qcs9100-sndcard", .data = &qcs9100_priv_data},
+	{.compatible = "qcom,lemans-amr-sndcard", .data = &lemans_amr_priv_data},
 	{.compatible = "qcom,sc8280xp-sndcard", .data = &sc8280xp_priv_data},
 	{.compatible = "qcom,sm8450-sndcard", .data = &sm8450_priv_data},
 	{.compatible = "qcom,sm8550-sndcard", .data = &sm8550_priv_data},

@@ -12,6 +12,7 @@
 #include "qcs8300-thermal.dtsi"
 #include "qcs8300-pmics.dtsi"
 
+/delete-node/ &usb_1_dwc3;
 / {
 	model = "Qualcomm Technologies, Inc. Monaco Monza";
 	compatible = "qcom,monaco-monza", "qcom,qcs8300";
@@ -22,6 +23,7 @@
 	aliases {
 		ethernet0 = &ethernet0;
 		serial0 = &uart7;
+		i2c12 = &i2c12;
 	};
 
 	chosen {
@@ -36,6 +38,35 @@
 		regulator-max-microvolt = <1800000>;
 	};
 
+	adv7535_vreg_1v8: adv7535_1v8_regulstor {
+		compatible = "regulator-fixed";
+		regulator-name = "ADV7535_1V8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	adv7535_vreg_3v3: adv7535_3v3_regulstor {
+		compatible = "regulator-fixed";
+		regulator-name = "ADV7535_3V3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	vdc_5v: vdc-5v {
+		compatible = "regulator-fixed";
+		regulator-name = "vdc_5v";
+
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&tlmm 49 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+	};
+
 	edp-connector {
 		compatible = "dp-connector";
 		label = "EDP";
@@ -47,6 +78,17 @@
 			};
 		};
 	};
+
+        nvme_vreg_en: nvme_vreg_en {
+                compatible = "regulator-fixed";
+                regulator-name = "nvme_vreg_en";
+                gpio = <&tlmm 51 GPIO_ACTIVE_HIGH>;
+                regulator-min-microvolt = <1800000>;
+                regulator-max-microvolt = <1800000>;
+                enable-active-high;
+                regulator-enable-ramp-delay = <10000>;
+        };
+
 };
 
 &apps_rsc {
@@ -196,6 +238,64 @@
 						   RPMH_REGULATOR_MODE_HPM>;
 		};
 	};
+
+	hdmi-connector {
+		compatible = "hdmi-connector";
+		label = "hdmi";
+		type = "a";
+
+		port {
+			hdmi_connector_in: endpoint {
+				remote-endpoint = <&adv7535_out>;
+			};
+		};
+	};
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/qcs8300/a623_zap.mbn";
+};
+
+&i2c12 {
+	pinctrl-0 = <&qup_i2c12_data_clk>, <&usb0_intr_state>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	typec@8 {
+		compatible = "cypress,cypd6129";
+		reg = <0x08>;
+		interrupt-parent = <&tlmm>;
+		interrupts = < 3 IRQ_TYPE_LEVEL_LOW>;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		ccg_typec_con0: connector@0 {
+			compatible = "usb-c-connector";
+			reg = <0>;
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					ucsi_ccg_port: endpoint {
+						remote-endpoint = <&usb_role_switch>;
+					};
+				};
+			};
+		};
+	};
 };
 
 &mdss {
@@ -213,6 +313,21 @@
 	remote-endpoint = <&edp_connector_in>;
 };
 
+&mdss_dsi0 {
+	status = "okay";
+	vdda-supply = <&vreg_l1c>;
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2 3>;
+	remote-endpoint = <&adv7535_in>;
+};
+
+&mdss_dsi0_phy {
+	status = "okay";
+	vdds-supply = <&vreg_l4a>;
+};
+
 &mdss_edp_phy {
 	status = "okay";
 };
@@ -220,6 +335,15 @@
 &pcie0 {
 	perst-gpios = <&tlmm 2 GPIO_ACTIVE_LOW>;
 	wake-gpios = <&tlmm 0 GPIO_ACTIVE_HIGH>;
+
+        iommu-map = <0x0 &pcie_smmu 0x0000 0x1>,
+                    <0x100 &pcie_smmu 0x0001 0x1>,
+                    <0x200 &pcie_smmu 0x0007 0x1>,
+                    <0x208 &pcie_smmu 0x0002 0x1>,
+                    <0x210 &pcie_smmu 0x0003 0x1>,
+                    <0x218 &pcie_smmu 0x0004 0x1>,
+                    <0x300 &pcie_smmu 0x0005 0x1>,
+                    <0x400 &pcie_smmu 0x0006 0x1>;
 
 	pinctrl-names = "default";
 	pinctrl-0 = <&pcie0_default_state>;
@@ -235,6 +359,7 @@
 };
 
 &pcie1 {
+	vdda-supply = <&nvme_vreg_en>;
 	perst-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;
 	wake-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
 
@@ -246,9 +371,53 @@
 
 &pcie1_phy {
 	vdda-phy-supply = <&vreg_l6a>;
-	vdda-pll-supply = <&vreg_l5a>;
+	vdda-pll-supply = <&vreg_l4a>;
 
 	status = "okay";
+};
+
+&i2c12 {
+	status = "okay";
+
+	adv7535: hdmi@3d {
+		compatible = "adi,adv7535";
+		reg = <0x3d>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <93 IRQ_TYPE_EDGE_FALLING>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&hdmi_conv_int_pins>;
+
+		adi,dsi-lanes = <4>;
+		avdd-supply = <&adv7535_vreg_1v8>;
+		dvdd-supply = <&adv7535_vreg_1v8>;
+		pvdd-supply = <&adv7535_vreg_1v8>;
+		a2vdd-supply = <&adv7535_vreg_1v8>;
+		v3p3-supply = <&adv7535_vreg_3v3>;
+		v1p2-supply = <&adv7535_vreg_1v8>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				adv7535_in: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				adv7535_out: endpoint {
+					remote-endpoint = <&hdmi_connector_in>;
+				};
+			};
+		};
+	};
 };
 
 &ice {
@@ -302,6 +471,16 @@
 	};
 };
 
+&qup_i2c12_data_clk {
+	drive-strength = <2>;
+	bias-pull-up;
+};
+
+&qup_i2c12_data_clk {
+	drive-strength = <2>;
+	bias-pull-up;
+};
+
 &qupv3_id_0 {
 	firmware-name = "qcom/qcs8300/qupv3fw.elf";
 	status = "okay";
@@ -331,7 +510,7 @@
 };
 
 &ethernet0 {
-	phy-mode = "sgmii";
+	phy-mode = "2500base-x";
 	phy-handle = <&hsgmii_phy0>;
 
 	pinctrl-0 = <&ethernet0_default>;
@@ -350,7 +529,7 @@
 		hsgmii_phy0: phy@1c {
 			compatible = "ethernet-phy-id004d.d101";
 			reg = <0x1c>;
-			reset-gpios = <&tlmm 31 GPIO_ACTIVE_LOW>;
+			reset-gpios = <&tlmm 50 GPIO_ACTIVE_LOW>;
 			reset-assert-us = <11000>;
 			reset-deassert-us = <70000>;
 		};
@@ -464,16 +643,16 @@
 };
 
 &tlmm {
-	edp0-pwr-en-hog {
-		gpio-hog;
-		gpios = <81 GPIO_ACTIVE_HIGH>;
-		output-high;
-		line-name = "edp0-pwr-en-hog";
-	};
-
 	dp_hot_plug_det: dp-hot-plug-det-state {
 		pins = "gpio94";
 		function = "edp0_hot";
+		bias-disable;
+	};
+
+	hdmi_conv_int_pins: hdmi-conv-int-pins {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <2>;
 		bias-disable;
 	};
 
@@ -607,6 +786,12 @@
 		output-high;
 		line-name = "wlan-rfkill-pin";
 	};
+
+	usb0_intr_state: usb0-intr-state {
+		 pins = "gpio3";
+		 drive-strength = <16>;
+		 bias-pull-up;
+	};
 };
 
 &uart7 {
@@ -629,12 +814,45 @@
 };
 
 &usb_1 {
-	status = "okay";
-};
+	reg = <0x0 0x0a600000 0x0 0x20000>;
 
-&usb_1_dwc3 {
+	interrupts-extended = <&intc GIC_SPI 292 IRQ_TYPE_LEVEL_HIGH>,
+		<&intc GIC_SPI 131 IRQ_TYPE_LEVEL_HIGH>,
+		<&pdc 14 IRQ_TYPE_EDGE_BOTH>,
+		<&pdc 15 IRQ_TYPE_EDGE_BOTH>,
+		<&pdc 12 IRQ_TYPE_LEVEL_HIGH>;
+	interrupt-names = "dwc_usb3",
+		"pwr_event",
+		"dp_hs_phy_irq",
+		"dm_hs_phy_irq",
+		"ss_phy_irq";
+
+	iommus = <&apps_smmu 0x80 0x0>;
+	snps,dis_u2_susphy_quirk;
+	snps,dis_enblslpm_quirk;
+	phys = <&usb_1_hsphy>, <&usb_qmpphy>;
+	phy-names = "usb2-phy", "usb3-phy";
+	maximum-speed = "super-speed-plus";
+
 	usb-role-switch;
-	dr_mode = "peripheral";
+	dr_mode = "otg";
+
+	qcom,enable-rt;
+	wakeup-source;
+	status = "okay";
+
+	ports {
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+				usb_role_switch: endpoint {
+					remote-endpoint = <&ucsi_ccg_port>;
+			};
+		};
+	};
 };
 
 &usb_1_hsphy {
