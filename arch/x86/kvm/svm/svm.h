@@ -22,6 +22,7 @@
 #include <asm/svm.h>
 #include <asm/sev-common.h>
 
+#include "x86.h"
 #include "cpuid.h"
 #include "kvm_cache_regs.h"
 
@@ -290,6 +291,7 @@ struct vcpu_svm {
 	bool guest_state_loaded;
 
 	bool x2avic_msrs_intercepted;
+	bool lbr_msrs_intercepted;
 
 	/* Guest GIF value, used when vGIF is not enabled */
 	bool guest_gif;
@@ -300,6 +302,8 @@ struct svm_cpu_data {
 	u32 max_asid;
 	u32 next_asid;
 	u32 min_asid;
+
+	bool bp_spec_reduce_set;
 
 	struct page *save_area;
 	unsigned long save_area_pa;

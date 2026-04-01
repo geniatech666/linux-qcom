@@ -1177,6 +1177,9 @@ struct dwc3_glue_data {
  * @num_ep_resized: carries the current number endpoints which have had its tx
  *		    fifo resized.
  * @debug_root: root debugfs directory for this device to put its files in.
+ * @wakeup_pending_funcs: Indicates whether any interface has requested for
+ *			 function wakeup in bitmap format where bit position
+ *			 represents interface_id.
  * @glue_data: Private data stored by core to be passed on to glue during
  *		role switch notifications.
  * @glue_ops: Store pointers to glue notifcation callbacks.
@@ -1406,6 +1409,7 @@ struct dwc3 {
 	int			last_fifo_depth;
 	int			num_ep_resized;
 	struct dentry		*debug_root;
+	u32			wakeup_pending_funcs;
 
 	void			*glue_data;
 	const struct dwc3_glue_ops *glue_ops;

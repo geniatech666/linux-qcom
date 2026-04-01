@@ -309,6 +309,11 @@ kci_test_addrlft()
 
 kci_test_promote_secondaries()
 {
+	run_cmd ifconfig "$devdummy"
+	if [ $ret -ne 0 ]; then
+		end_test "SKIP: ifconfig not installed"
+		return $ksft_skip
+	fi
 	promote=$(sysctl -n net.ipv4.conf.$devdummy.promote_secondaries)
 
 	sysctl -q net.ipv4.conf.$devdummy.promote_secondaries=1
@@ -505,7 +510,7 @@ kci_test_encap_fou()
 	run_cmd_fail ip -netns "$testns" fou del port 9999
 	run_cmd ip -netns "$testns" fou del port 7777
 	if [ $ret -ne 0 ]; then
-		end_test "FAIL: fou"s
+		end_test "FAIL: fou"
 		return 1
 	fi
 
@@ -731,13 +736,25 @@ kci_test_ipsec()
 kci_test_ipsec_offload()
 {
 	local ret=0
-	algo="aead rfc4106(gcm(aes)) 0x3132333435363738393031323334353664636261 128"
+	lscpu | grep "Byte Order" | grep "Big" > /dev/null
+	isLittleEndian=$?
+	# If Big Endian invert key elements to use the same parsing for both endiannesses
+	if [ "$isLittleEndian" == "1" ]; then
+		algo="aead rfc4106(gcm(aes)) 0x3132333435363738393031323334353664636261 128"
+	else
+		algo="aead rfc4106(gcm(aes)) 0x3433323138373635323130393635343361626364 128"
+	fi
 	srcip=192.168.123.3
 	dstip=192.168.123.4
 	sysfsd=/sys/kernel/debug/netdevsim/netdevsim0/ports/0/
 	sysfsf=$sysfsd/ipsec
 	sysfsnet=/sys/bus/netdevsim/devices/netdevsim0/net/
 	probed=false
+	esp4_offload_probed_default=false
+
+	if lsmod | grep -q esp4_offload; then
+		esp4_offload_probed_default=true
+	fi
 
 	if ! mount | grep -q debugfs; then
 		mount -t debugfs none /sys/kernel/debug/ &> /dev/null
@@ -801,6 +818,8 @@ kci_test_ipsec_offload()
 		end_test "FAIL: ipsec_offload SA offload missing from list output"
 	fi
 
+	# we didn't create a peer, make sure we can Tx
+	ip neigh add $dstip dev $dev lladdr 00:11:22:33:44:55
 	# use ping to exercise the Tx path
 	ping -I $dev -c 3 -W 1 -i 0 $dstip >/dev/null
 
@@ -829,6 +848,7 @@ EOF
 	fi
 
 	# clean up any leftovers
+	! "$esp4_offload_probed_default" && lsmod | grep -q esp4_offload && rmmod esp4_offload
 	echo 0 > /sys/bus/netdevsim/del_device
 	$probed && rmmod netdevsim
 
@@ -1171,6 +1191,12 @@ do_test_address_proto()
 	local count
 	local ret=0
 	local err
+
+	run_cmd_grep 'proto' ip address help
+	if [ $? -ne 0 ];then
+		end_test "SKIP: addr proto ${what}: iproute2 too old"
+		return $ksft_skip
+	fi
 
 	ip address add dev "$devdummy" "$addr3"
 	check_err $?

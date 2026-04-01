@@ -1,214 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
- *  Dell AIO Serial Backlight Driver
+ * Dell AIO Serial Backlight Driver
  *
- *  Copyright (C) 2017 AceLan Kao <acelan.kao@canonical.com>
- *
- *  This program is free software; you can redistribute it and/or modify
- *  it under the terms of the GNU General Public License as published by
- *  the Free Software Foundation; either version 2 of the License, or
- *  (at your option) any later version.
- *
- *  This program is distributed in the hope that it will be useful,
- *  but WITHOUT ANY WARRANTY; without even the implied warranty of
- *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *  GNU General Public License for more details.
- *
+ * Copyright (C) 2024 Hans de Goede<hansg@kernel.org>
+ * Copyright (C) 2017 AceLan Kao<acelan.kao@canonical.com>
  */
 
-#include <linux/kernel.h>
-#include <linux/module.h>
-#include <linux/acpi.h>
-#include <linux/serial_8250.h>
-#include <linux/delay.h>
-#include <linux/backlight.h>
-#include <linux/dmi.h>
-#include <acpi/video.h>
+#define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
-#include "dell-uart-backlight.h"
+#include <linux/acpi.h>
+#include <linux/backlight.h>
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/err.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
+#include <linux/serdev.h>
+#include <linux/string.h>
+#include <linux/types.h>
+#include <linux/wait.h>
+#include "../serdev_helpers.h"
+
+/* The backlight controller must respond within 1 second */
+#define DELL_BL_TIMEOUT		msecs_to_jiffies(1000)
+#define DELL_BL_MAX_BRIGHTNESS	100
+
+/* Defines for the commands send to the controller */
+
+/* 1st byte Start Of Frame 3 MSB bits: cmd-len + 01010 SOF marker */
+#define DELL_SOF(len)			(((len) << 5) | 0x0a)
+#define GET_CMD_LEN			3
+#define SET_CMD_LEN			4
+
+/* 2nd byte command */
+#define CMD_GET_VERSION			0x06
+#define CMD_SET_BRIGHTNESS		0x0b
+#define CMD_GET_BRIGHTNESS		0x0c
+#define CMD_SET_BL_POWER		0x0e
+
+/* Indexes and other defines for response received from the controller */
+#define RESP_LEN			0
+#define RESP_CMD			1 /* Echo of CMD byte from command */
+#define RESP_DATA			2 /* Start of received data */
+
+#define SET_RESP_LEN			3
+#define GET_RESP_LEN			4
+#define MIN_RESP_LEN			3
+#define MAX_RESP_LEN			80
 
 struct dell_uart_backlight {
+	struct mutex mutex;
+	wait_queue_head_t wait_queue;
 	struct device *dev;
-	struct backlight_device *dell_uart_bd;
-	struct mutex brightness_mutex;
-	int line;
-	int bl_power;
-};
-struct uart_8250_port *serial8250_get_port(int line);
-static struct tty_struct *tty;
-static struct file *ftty;
-
-unsigned int (*io_serial_in)(struct uart_port *p, int offset);
-int (*uart_write)(struct tty_struct *tty, const unsigned char *buf, int count);
-void (*uart_flush_chars)(struct tty_struct *tty);
-
-
-static bool force;
-module_param(force, bool, 0444);
-MODULE_PARM_DESC(force, "load the driver regardless of the scalar status");
-
-static struct dell_uart_bl_cmd uart_cmd[] = {
-	/*
-	 * Get Firmware Version: Tool uses this command to get firmware version.
-	 * Command: 0x6A 0x06 0x8F (Length:3 Type: 0x0A, Cmd:6 Checksum:0x8F)
-	 * Return data: 0x0D 0x06 Data checksum (Length:13,Cmd:0x06,
-	 *              Data :F/W version(APRILIA=APR27-VXXX,PHINE=PHI23-VXXX),
-	 *              checksum:SUM(Length and Cmd and Data)xor 0xFF .
-	 */
-	[DELL_UART_GET_FIRMWARE_VER] = {
-		.cmd	= {0x6A, 0x06, 0x8F},
-		.tx_len	= 3,
-	},
-	/*
-	 * Get Brightness level: Application uses this command for scaler to
-	 *                       get brightness.
-	 * Command: 0x6A 0x0C 0x89
-	 *          (Length:3 Type: 0x0A, Cmd:0x0C, Checksum:0x89)
-	 * Return data: 0x04 0x0C Data checksum
-	 * (Length:4 Cmd: 0x0C Data: brightness level
-	 *           checksum: SUM(Length and Cmd and Data)xor 0xFF)
-	 *           brightness level which ranges from 0~100.
-	 */
-	[DELL_UART_GET_BRIGHTNESS] = {
-		.cmd	= {0x6A, 0x0C, 0x89},
-		.ret	= {0x04, 0x0C, 0x00, 0x00},
-		.tx_len	= 3,
-		.rx_len	= 4,
-	},
-	/* Set Brightness level: Application uses this command for scaler to
-	 *                       set brightness.
-	 * Command: 0x8A 0x0B Byte2 Checksum (Length:4 Type: 0x0A, Cmd:0x0B)
-	 *          where Byte2 is the brightness level which ranges from 0~100.
-	 * Return data: 0x03 0x0B 0xF1(Length:3,Cmd:B,checksum:0xF1)
-	 * Scaler must send the 3bytes ack within 1 second when success,
-	 * other value if error
-	 */
-	[DELL_UART_SET_BRIGHTNESS] = {
-		.cmd	= {0x8A, 0x0B, 0x0, 0x0},
-		.ret	= {0x03, 0x0B, 0xF1},
-		.tx_len	= 4,
-		.rx_len	= 3,
-	},
-	/*
-	 * Screen ON/OFF Control: Application uses this command to control
-	 *                        screen ON or OFF.
-	 * Command: 0x8A 0x0E Byte2 Checksum (Length:4 Type: 0x0A, Cmd:0x0E)
-	 *          where
-	 *          Byte2=0 to turn OFF the screen.
-	 *          Byte2=1 to turn ON the screen
-	 *          Other value of Byte2 is reserved and invalid.
-	 * Return data: 0x03 0x0E 0xEE(Length:3,Cmd:E,checksum:0xEE)
-	 */
-	[DELL_UART_SET_BACKLIGHT_POWER] = {
-		.cmd	= {0x8A, 0x0E, 0x00, 0x0},
-		.ret	= {0x03, 0x0E, 0xEE},
-		.tx_len	= 4,
-		.rx_len	= 3,
-	},
-	/*
-	 * Get display mode: Application uses this command to get scaler
-	 * 		     display mode.
-	 * Command: 0x6A 0x10 0x85 (Length:3 Type: 0x0A, Cmd:0x10)
-	 * Return data: 0x04 0x10 Data checksum
-	 * 		(Length:4 Cmd:0x10 Data: mode checksum: SUM
-	 *		mode =0 if PC mode
-	 *		mode =1 if AV(HDMI) mode
-	 */
-	[DELL_UART_GET_DISPLAY_MODE] = {
-		.cmd	= {0x6A, 0x10, 0x85},
-		.ret	= {0x04, 0x10, 0x00, 0x00},
-		.tx_len	= 3,
-		.rx_len	= 4,
-	},
+	struct backlight_device *bl;
+	u8 *resp;
+	u8 resp_idx;
+	u8 resp_len;
+	u8 resp_max_len;
+	u8 pending_cmd;
+	int status;
+	int power;
 };
 
-static const struct dmi_system_id dell_uart_backlight_alpha_platform[] = {
-	{
-		.ident = "Dell Inspiron 7777 AIO",
-		.matches = {
-			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
-			DMI_MATCH(DMI_PRODUCT_NAME, "Inspiron 7777 AIO"),
-		},
-	},
-	{
-		.ident = "Dell Inspiron 5477 AIO",
-		.matches = {
-			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
-			DMI_MATCH(DMI_PRODUCT_NAME, "Inspiron 5477 AIO"),
-		},
-	},
-	{
-		.ident = "Dell OptiPlex 7769 AIO",
-		.matches = {
-			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
-			DMI_MATCH(DMI_PRODUCT_NAME, "OptiPlex 7769 AIO"),
-		},
-	},
-	{
-		.ident = "Dell OptiPlex 5260 AIO",
-		.matches = {
-			DMI_MATCH(DMI_SYS_VENDOR, "Dell Inc."),
-			DMI_MATCH(DMI_PRODUCT_NAME, "OptiPlex 5260 AIO"),
-		},
-	},
-	{ }
-};
-
-static int dell_uart_write(struct uart_8250_port *up, __u8 *buf, int len)
+/* Checksum: SUM(Length and Cmd and Data) xor 0xFF */
+static u8 dell_uart_checksum(u8 *buf, int len)
 {
-	int actual = 0;
-	struct uart_port *port = &up->port;
-
-	tty_port_tty_wakeup(&port->state->port);
-	tty = tty_port_tty_get(&port->state->port);
-	actual = uart_write(tty, buf, len);
-	uart_flush_chars(tty);
-
-	return actual;
-}
-
-static int dell_uart_read(struct uart_8250_port *up, __u8 *buf, int len)
-{
-	int i, retry;
-	unsigned long flags;
-
-	spin_lock_irqsave(&up->port.lock, flags);
-	for (i = 0; i < len; i++) {
-		retry = 10;
-		while (!(io_serial_in(&up->port, UART_LSR) & UART_LSR_DR)) {
-			if (--retry == 0)
-				break;
-			mdelay(20);
-		}
-
-		if (retry == 0)
-			break;
-		buf[i] = io_serial_in(&up->port, UART_RX);
-	}
-	spin_unlock_irqrestore(&up->port.lock, flags);
-
-	return i;
-}
-
-static void dell_uart_dump_cmd(const char *func, const char *prefix,
-			       const char *cmd, int len)
-{
-	char buf[80];
-
-	snprintf(buf, 80, "dell_uart_backlight:%s:%s", func, prefix);
-	if (len != 0)
-		print_hex_dump_debug(buf, DUMP_PREFIX_NONE,
-					16, 1, cmd, len, false);
-	else
-		pr_debug("dell_uart_backlight:%s:%sNULL\n", func, prefix);
-
-}
-
-/*
- * checksum: SUM(Length and Cmd and Data)xor 0xFF)
- */
-static unsigned char dell_uart_checksum(unsigned char *buf, int len)
-{
-	unsigned char val = 0;
+	u8 val = 0;
 
 	while (len-- > 0)
 		val += buf[len];
@@ -216,311 +74,325 @@ static unsigned char dell_uart_checksum(unsigned char *buf, int len)
 	return val ^ 0xff;
 }
 
-/*
- * There is no command to get backlight power status,
- * so we set the backlight power to "on" while initializing,
- * and then track and report its status by bl_power variable
- */
-static inline int dell_uart_get_bl_power(struct dell_uart_backlight *dell_pdata)
+static int dell_uart_bl_command(struct dell_uart_backlight *dell_bl,
+				const u8 *cmd, int cmd_len,
+				u8 *resp, int resp_max_len)
 {
-	return dell_pdata->bl_power;
-}
+	int ret;
 
-static int dell_uart_set_bl_power(struct backlight_device *bd, int power)
-{
-	struct dell_uart_bl_cmd *bl_cmd =
-		&uart_cmd[DELL_UART_SET_BACKLIGHT_POWER];
-	struct dell_uart_backlight *dell_pdata = bl_get_data(bd);
-	struct uart_8250_port *uart = serial8250_get_port(dell_pdata->line);
-	int rx_len;
+	ret = mutex_lock_killable(&dell_bl->mutex);
+	if (ret)
+		return ret;
 
-	if (power != FB_BLANK_POWERDOWN)
-		power = FB_BLANK_UNBLANK;
+	dell_bl->status = -EBUSY;
+	dell_bl->resp = resp;
+	dell_bl->resp_idx = 0;
+	dell_bl->resp_len = -1; /* Invalid / unset */
+	dell_bl->resp_max_len = resp_max_len;
+	dell_bl->pending_cmd = cmd[1];
 
-	bl_cmd->cmd[2] = power ? 0 : 1;
-	bl_cmd->cmd[3] = dell_uart_checksum(bl_cmd->cmd, bl_cmd->tx_len - 1);
-
-	dell_uart_dump_cmd(__func__, "tx: ", bl_cmd->cmd, bl_cmd->tx_len);
-
-	if (mutex_lock_killable(&dell_pdata->brightness_mutex) < 0) {
-		pr_debug("Failed to get mutex_lock");
-		return 0;
+	/* The TTY buffer should be big enough to take the entire cmd in one go */
+	ret = serdev_device_write_buf(to_serdev_device(dell_bl->dev), cmd, cmd_len);
+	if (ret != cmd_len) {
+		dev_err(dell_bl->dev, "Error writing command: %d\n", ret);
+		dell_bl->status = (ret < 0) ? ret : -EIO;
+		goto out;
 	}
 
-	dell_uart_write(uart, bl_cmd->cmd, bl_cmd->tx_len);
-	rx_len = dell_uart_read(uart, bl_cmd->ret, bl_cmd->rx_len);
+	ret = wait_event_timeout(dell_bl->wait_queue, dell_bl->status != -EBUSY,
+				 DELL_BL_TIMEOUT);
+	if (ret == 0) {
+		dev_err(dell_bl->dev, "Timed out waiting for response.\n");
+		/* Clear busy status to discard bytes received after this */
+		dell_bl->status = -ETIMEDOUT;
+	}
 
-	mutex_unlock(&dell_pdata->brightness_mutex);
+out:
+	mutex_unlock(&dell_bl->mutex);
+	return dell_bl->status;
+}
 
-	dell_uart_dump_cmd(__func__, "rx: ", bl_cmd->ret, rx_len);
+static int dell_uart_set_brightness(struct dell_uart_backlight *dell_bl, int brightness)
+{
+	u8 set_brightness[SET_CMD_LEN], resp[SET_RESP_LEN];
 
-	bd->props.power = power;
-	dell_pdata->bl_power = power;
+	set_brightness[0] = DELL_SOF(SET_CMD_LEN);
+	set_brightness[1] = CMD_SET_BRIGHTNESS;
+	set_brightness[2] = brightness;
+	set_brightness[3] = dell_uart_checksum(set_brightness, 3);
 
+	return dell_uart_bl_command(dell_bl, set_brightness, SET_CMD_LEN, resp, SET_RESP_LEN);
+}
+
+static int dell_uart_get_brightness(struct dell_uart_backlight *dell_bl)
+{
+	struct device *dev = dell_bl->dev;
+	u8 get_brightness[GET_CMD_LEN], resp[GET_RESP_LEN];
+	int ret;
+
+	get_brightness[0] = DELL_SOF(GET_CMD_LEN);
+	get_brightness[1] = CMD_GET_BRIGHTNESS;
+	get_brightness[2] = dell_uart_checksum(get_brightness, 2);
+
+	ret = dell_uart_bl_command(dell_bl, get_brightness, GET_CMD_LEN, resp, GET_RESP_LEN);
+	if (ret)
+		return ret;
+
+	if (resp[RESP_LEN] != GET_RESP_LEN) {
+		dev_err(dev, "Unexpected get brightness response length: %d\n", resp[RESP_LEN]);
+		return -EIO;
+	}
+
+	if (resp[RESP_DATA] > DELL_BL_MAX_BRIGHTNESS) {
+		dev_err(dev, "Unexpected get brightness response: %d\n", resp[RESP_DATA]);
+		return -EIO;
+	}
+
+	return resp[RESP_DATA];
+}
+
+static int dell_uart_set_bl_power(struct dell_uart_backlight *dell_bl, int power)
+{
+	u8 set_power[SET_CMD_LEN], resp[SET_RESP_LEN];
+	int ret;
+
+	set_power[0] = DELL_SOF(SET_CMD_LEN);
+	set_power[1] = CMD_SET_BL_POWER;
+	set_power[2] = (power == FB_BLANK_UNBLANK) ? 1 : 0;
+	set_power[3] = dell_uart_checksum(set_power, 3);
+
+	ret = dell_uart_bl_command(dell_bl, set_power, SET_CMD_LEN, resp, SET_RESP_LEN);
+	if (ret)
+		return ret;
+
+	dell_bl->power = power;
 	return 0;
 }
 
-static int dell_uart_get_brightness(struct backlight_device *bd)
+/*
+ * There is no command to get backlight power status,
+ * so we set the backlight power to "on" while initializing,
+ * and then track and report its status by power variable.
+ */
+static int dell_uart_get_bl_power(struct dell_uart_backlight *dell_bl)
 {
-	struct dell_uart_bl_cmd *bl_cmd = &uart_cmd[DELL_UART_GET_BRIGHTNESS];
-	struct dell_uart_backlight *dell_pdata = bl_get_data(bd);
-	struct uart_8250_port *uart = serial8250_get_port(dell_pdata->line);
-	int rx_len, brightness = 0;
-
-	dell_uart_dump_cmd(__func__, "tx: ", bl_cmd->cmd, bl_cmd->tx_len);
-
-	if (mutex_lock_killable(&dell_pdata->brightness_mutex) < 0) {
-		pr_debug("Failed to get mutex_lock");
-		return 0;
-	}
-
-	dell_uart_write(uart, bl_cmd->cmd, bl_cmd->tx_len);
-	rx_len = dell_uart_read(uart, bl_cmd->ret, bl_cmd->rx_len);
-
-	mutex_unlock(&dell_pdata->brightness_mutex);
-
-	dell_uart_dump_cmd(__func__, "rx: ", bl_cmd->ret, rx_len);
-
-	brightness = (unsigned int)bl_cmd->ret[2];
-
-	return brightness;
+	return dell_bl->power;
 }
 
 static int dell_uart_update_status(struct backlight_device *bd)
 {
-	struct dell_uart_bl_cmd *bl_cmd = &uart_cmd[DELL_UART_SET_BRIGHTNESS];
-	struct dell_uart_backlight *dell_pdata = bl_get_data(bd);
-	struct uart_8250_port *uart = serial8250_get_port(dell_pdata->line);
-	int rx_len;
+	struct dell_uart_backlight *dell_bl = bl_get_data(bd);
+	int ret;
 
-	bl_cmd->cmd[2] = bd->props.brightness;
-	bl_cmd->cmd[3] = dell_uart_checksum(bl_cmd->cmd, bl_cmd->tx_len - 1);
+	ret = dell_uart_set_brightness(dell_bl, bd->props.brightness);
+	if (ret)
+		return ret;
 
-	dell_uart_dump_cmd(__func__, "tx: ", bl_cmd->cmd, bl_cmd->tx_len);
-
-	if (mutex_lock_killable(&dell_pdata->brightness_mutex) < 0) {
-		pr_debug("Failed to get mutex_lock");
-		return 0;
-	}
-
-	dell_uart_write(uart, bl_cmd->cmd, bl_cmd->tx_len);
-	rx_len = dell_uart_read(uart, bl_cmd->ret, bl_cmd->rx_len);
-
-	mutex_unlock(&dell_pdata->brightness_mutex);
-
-	dell_uart_dump_cmd(__func__, "rx: ", bl_cmd->ret, rx_len);
-
-	if (bd->props.power != dell_uart_get_bl_power(dell_pdata))
-		dell_uart_set_bl_power(bd, bd->props.power);
+	if (bd->props.power != dell_uart_get_bl_power(dell_bl))
+		return dell_uart_set_bl_power(dell_bl, bd->props.power);
 
 	return 0;
 }
 
-static int dell_uart_show_firmware_ver(struct dell_uart_backlight *dell_pdata)
+static int dell_uart_get_brightness_op(struct backlight_device *bd)
 {
-	struct dell_uart_bl_cmd *bl_cmd = &uart_cmd[DELL_UART_GET_FIRMWARE_VER];
-	struct uart_8250_port *uart = serial8250_get_port(dell_pdata->line);
-	int rx_len = 0, retry = 10;
-
-	dell_uart_dump_cmd(__func__, "tx: ", bl_cmd->cmd, bl_cmd->tx_len);
-
-	if (mutex_lock_killable(&dell_pdata->brightness_mutex) < 0) {
-		pr_debug("Failed to get mutex_lock");
-		return -1;
-	}
-
-	dell_uart_write(uart, bl_cmd->cmd, bl_cmd->tx_len);
-	while (retry-- > 0) {
-		/* first byte is data length */
-		dell_uart_read(uart, bl_cmd->ret, 1);
-		rx_len = (int)bl_cmd->ret[0];
-		if (bl_cmd->ret[0] > 80 || bl_cmd->ret[0] == 0) {
-			pr_debug("Failed to get firmware version\n");
-			if (retry == 0) {
-				mutex_unlock(&dell_pdata->brightness_mutex);
-				return -1;
-			}
-			msleep(100);
-			continue;
-		}
-
-		dell_uart_read(uart, bl_cmd->ret+1, rx_len-1);
-		break;
-	}
-	mutex_unlock(&dell_pdata->brightness_mutex);
-
-	dell_uart_dump_cmd(__func__, "rx: ", bl_cmd->ret, rx_len);
-
-	pr_debug("Firmare str(%d)= %s\n", (int)bl_cmd->ret[0], bl_cmd->ret+2);
-	return rx_len;
-}
-
-static int dell_uart_get_display_mode(struct dell_uart_backlight *dell_pdata)
-{
-	struct dell_uart_bl_cmd *bl_cmd = &uart_cmd[DELL_UART_GET_DISPLAY_MODE];
-	struct uart_8250_port *uart = serial8250_get_port(dell_pdata->line);
-	int rx_len;
-	int status = 0, retry = 10;
-
-	do {
-		dell_uart_dump_cmd(__func__, "tx: ", bl_cmd->cmd, bl_cmd->tx_len);
-
-		if (mutex_lock_killable(&dell_pdata->brightness_mutex) < 0) {
-			pr_debug("Failed to get mutex_lock");
-			return 0;
-		}
-
-		dell_uart_write(uart, bl_cmd->cmd, bl_cmd->tx_len);
-		rx_len = dell_uart_read(uart, bl_cmd->ret, bl_cmd->rx_len);
-
-		mutex_unlock(&dell_pdata->brightness_mutex);
-
-		dell_uart_dump_cmd(__func__, "rx: ", bl_cmd->ret, rx_len);
-		mdelay(1000);
-	} while (rx_len == 0 && --retry);
-
-	if (rx_len == 4)
-		status = ((unsigned int)bl_cmd->ret[2] == PC_MODE);
-
-	return status;
+	return dell_uart_get_brightness(bl_get_data(bd));
 }
 
 static const struct backlight_ops dell_uart_backlight_ops = {
-	.get_brightness = dell_uart_get_brightness,
 	.update_status = dell_uart_update_status,
+	.get_brightness = dell_uart_get_brightness_op,
 };
 
-static int dell_uart_startup(struct dell_uart_backlight *dell_pdata)
+static ssize_t dell_uart_bl_receive(struct serdev_device *serdev, const u8 *data, size_t len)
 {
-	struct uart_8250_port *uartp;
-	struct uart_port *port;
+	struct dell_uart_backlight *dell_bl = serdev_device_get_drvdata(serdev);
+	size_t i;
+	u8 csum;
 
-	dell_pdata->line = 0;
-	uartp = serial8250_get_port(dell_pdata->line);
-	port = &uartp->port;
-	tty = port->state->port.tty;
-	io_serial_in = port->serial_in;
-	uart_write = tty->driver->ops->write;
-	uart_flush_chars = tty->driver->ops->flush_chars;
+	dev_dbg(dell_bl->dev, "Recv: %*ph\n", (int)len, data);
 
-	return 0;
-}
-
-static int dell_uart_bl_add(struct acpi_device *dev)
-{
-	struct dell_uart_backlight *dell_pdata;
-	struct backlight_properties props;
-	struct backlight_device *dell_uart_bd;
-
-	dell_pdata = kzalloc(sizeof(struct dell_uart_backlight), GFP_KERNEL);
-	if (!dell_pdata) {
-		pr_debug("Failed to allocate memory for dell_uart_backlight\n");
-		return -ENOMEM;
+	/* Throw away unexpected bytes / remainder of response after an error */
+	if (dell_bl->status != -EBUSY) {
+		dev_warn(dell_bl->dev, "Bytes received out of band, dropping them.\n");
+		return len;
 	}
-	dell_pdata->dev = &dev->dev;
-	dell_uart_startup(dell_pdata);
-	dev->driver_data = dell_pdata;
 
-	mutex_init(&dell_pdata->brightness_mutex);
+	i = 0;
+	while (i < len && dell_bl->resp_idx != dell_bl->resp_len) {
+		dell_bl->resp[dell_bl->resp_idx] = data[i++];
 
-	if (!force) {
-		if (dmi_check_system(dell_uart_backlight_alpha_platform)) {
-			/* try another command to make sure there is no scalar IC */
-			if (dell_uart_show_firmware_ver(dell_pdata) <= 4) {
-				pr_debug("Scalar is not in charge of brightness adjustment.\n");
-				kfree_sensitive(dell_pdata);
-				return -ENODEV;
+		switch (dell_bl->resp_idx) {
+		case RESP_LEN: /* Length byte */
+			dell_bl->resp_len = dell_bl->resp[RESP_LEN];
+			if (dell_bl->resp_len < MIN_RESP_LEN ||
+			    dell_bl->resp_len > dell_bl->resp_max_len) {
+				dev_err(dell_bl->dev, "Response length %d out if range %d - %d\n",
+					dell_bl->resp_len, MIN_RESP_LEN, dell_bl->resp_max_len);
+				dell_bl->status = -EIO;
+				goto wakeup;
 			}
+			break;
+		case RESP_CMD: /* CMD byte */
+			if (dell_bl->resp[RESP_CMD] != dell_bl->pending_cmd) {
+				dev_err(dell_bl->dev, "Response cmd 0x%02x != pending 0x%02x\n",
+					dell_bl->resp[RESP_CMD], dell_bl->pending_cmd);
+				dell_bl->status = -EIO;
+				goto wakeup;
+			}
+			break;
 		}
-		else if (!dell_uart_get_display_mode(dell_pdata)) {
-			pr_debug("Scalar is not in charge of brightness adjustment.\n");
-			kfree_sensitive(dell_pdata);
-			return -ENODEV;
-		}
+		dell_bl->resp_idx++;
 	}
 
-	memset(&props, 0, sizeof(struct backlight_properties));
+	if (dell_bl->resp_idx != dell_bl->resp_len)
+		return len; /* Response not complete yet */
+
+	csum = dell_uart_checksum(dell_bl->resp, dell_bl->resp_len - 1);
+	if (dell_bl->resp[dell_bl->resp_len - 1] == csum) {
+		dell_bl->status = 0; /* Success */
+	} else {
+		dev_err(dell_bl->dev, "Checksum mismatch got 0x%02x expected 0x%02x\n",
+			dell_bl->resp[dell_bl->resp_len - 1], csum);
+		dell_bl->status = -EIO;
+	}
+wakeup:
+	wake_up(&dell_bl->wait_queue);
+	return i;
+}
+
+static const struct serdev_device_ops dell_uart_bl_serdev_ops = {
+	.receive_buf = dell_uart_bl_receive,
+	.write_wakeup = serdev_device_write_wakeup,
+};
+
+static int dell_uart_bl_serdev_probe(struct serdev_device *serdev)
+{
+	u8 get_version[GET_CMD_LEN], resp[MAX_RESP_LEN];
+	struct backlight_properties props = {};
+	struct dell_uart_backlight *dell_bl;
+	struct device *dev = &serdev->dev;
+	int ret;
+
+	dell_bl = devm_kzalloc(dev, sizeof(*dell_bl), GFP_KERNEL);
+	if (!dell_bl)
+		return -ENOMEM;
+
+	mutex_init(&dell_bl->mutex);
+	init_waitqueue_head(&dell_bl->wait_queue);
+	dell_bl->dev = dev;
+
+	ret = devm_serdev_device_open(dev, serdev);
+	if (ret)
+		return dev_err_probe(dev, ret, "opening UART device\n");
+
+	/* 9600 bps, no flow control, these are the default but set them to be sure */
+	serdev_device_set_baudrate(serdev, 9600);
+	serdev_device_set_flow_control(serdev, false);
+	serdev_device_set_drvdata(serdev, dell_bl);
+	serdev_device_set_client_ops(serdev, &dell_uart_bl_serdev_ops);
+
+	get_version[0] = DELL_SOF(GET_CMD_LEN);
+	get_version[1] = CMD_GET_VERSION;
+	get_version[2] = dell_uart_checksum(get_version, 2);
+
+	ret = dell_uart_bl_command(dell_bl, get_version, GET_CMD_LEN, resp, MAX_RESP_LEN);
+	if (ret)
+		return dev_err_probe(dev, ret, "getting firmware version\n");
+
+	dev_dbg(dev, "Firmware version: %.*s\n", resp[RESP_LEN] - 3, resp + RESP_DATA);
+
+	/* Initialize bl_power to a known value */
+	ret = dell_uart_set_bl_power(dell_bl, FB_BLANK_UNBLANK);
+	if (ret)
+		return ret;
+
+	ret = dell_uart_get_brightness(dell_bl);
+	if (ret < 0)
+		return ret;
+
 	props.type = BACKLIGHT_PLATFORM;
-	props.max_brightness = 100;
+	props.brightness = ret;
+	props.max_brightness = DELL_BL_MAX_BRIGHTNESS;
+	props.power = dell_bl->power;
 
-	dell_uart_bd = backlight_device_register("dell_uart_backlight",
-						 &dev->dev,
-						 dell_pdata,
-						 &dell_uart_backlight_ops,
-						 &props);
-	if (IS_ERR(dell_uart_bd)) {
-		kfree_sensitive(dell_pdata);
-		pr_debug("Backlight registration failed\n");
-		return PTR_ERR(dell_uart_bd);
-	}
-
-	dell_pdata->dell_uart_bd = dell_uart_bd;
-
-	dell_uart_set_bl_power(dell_uart_bd, FB_BLANK_UNBLANK);
-	dell_uart_bd->props.brightness = 100;
-	backlight_update_status(dell_uart_bd);
-
-	return 0;
+	dell_bl->bl = devm_backlight_device_register(dev, "dell_uart_backlight",
+						     dev, dell_bl,
+						     &dell_uart_backlight_ops,
+						     &props);
+	return PTR_ERR_OR_ZERO(dell_bl->bl);
 }
 
-static void dell_uart_bl_remove(struct acpi_device *dev)
-{
-	struct dell_uart_backlight *dell_pdata = dev->driver_data;
-
-	backlight_device_unregister(dell_pdata->dell_uart_bd);
-	kfree_sensitive(dell_pdata);
-}
-
-static int dell_uart_bl_suspend(struct device *dev)
-{
-	filp_close(ftty, NULL);
-	return 0;
-}
-
-static int dell_uart_bl_resume(struct device *dev)
-{
-	ftty = filp_open("/dev/ttyS0", O_RDWR | O_NOCTTY | O_NDELAY, 0);
-	return 0;
-}
-
-static SIMPLE_DEV_PM_OPS(dell_uart_bl_pm, dell_uart_bl_suspend, dell_uart_bl_resume);
-
-static const struct acpi_device_id dell_uart_bl_ids[] = {
-	{"DELL0501", 0},
-	{"", 0},
-};
-
-static struct acpi_driver dell_uart_backlight_driver = {
-	.name = "Dell AIO serial backlight",
-	.ids = dell_uart_bl_ids,
-	.ops = {
-		.add = dell_uart_bl_add,
-		.remove = dell_uart_bl_remove,
+struct serdev_device_driver dell_uart_bl_serdev_driver = {
+	.probe = dell_uart_bl_serdev_probe,
+	.driver = {
+		.name = KBUILD_MODNAME,
 	},
-	.drv.pm = &dell_uart_bl_pm,
 };
 
-static int __init dell_uart_bl_init(void)
+static int dell_uart_bl_pdev_probe(struct platform_device *pdev)
 {
-	ftty = filp_open("/dev/ttyS0", O_RDWR | O_NOCTTY | O_NDELAY, 0);
-	if (IS_ERR(ftty)) {
-		pr_debug("cannot open /dev/ttyS0\n");
-		return -EINVAL;
+	struct serdev_device *serdev;
+	struct device *ctrl_dev;
+	int ret;
+
+	ctrl_dev = get_serdev_controller("DELL0501", NULL, 0, "serial0");
+	if (IS_ERR(ctrl_dev))
+		return PTR_ERR(ctrl_dev);
+
+	serdev = serdev_device_alloc(to_serdev_controller(ctrl_dev));
+	put_device(ctrl_dev);
+	if (!serdev)
+		return -ENOMEM;
+
+	ret = serdev_device_add(serdev);
+	if (ret) {
+		dev_err(&pdev->dev, "error %d adding serdev\n", ret);
+		serdev_device_put(serdev);
+		return ret;
 	}
 
-	return acpi_bus_register_driver(&dell_uart_backlight_driver);
+	ret = serdev_device_driver_register(&dell_uart_bl_serdev_driver);
+	if (ret)
+		goto err_remove_serdev;
+
+	/*
+	 * serdev device <-> driver matching relies on OF or ACPI matches and
+	 * neither is available here, manually bind the driver.
+	 */
+	ret = device_driver_attach(&dell_uart_bl_serdev_driver.driver, &serdev->dev);
+	if (ret)
+		goto err_unregister_serdev_driver;
+
+	/* So that dell_uart_bl_pdev_remove() can remove the serdev */
+	platform_set_drvdata(pdev, serdev);
+	return 0;
+
+err_unregister_serdev_driver:
+	serdev_device_driver_unregister(&dell_uart_bl_serdev_driver);
+err_remove_serdev:
+	serdev_device_remove(serdev);
+	return ret;
 }
 
-static void __exit dell_uart_bl_exit(void)
+static void dell_uart_bl_pdev_remove(struct platform_device *pdev)
 {
-	filp_close(ftty, NULL);
+	struct serdev_device *serdev = platform_get_drvdata(pdev);
 
-	acpi_bus_unregister_driver(&dell_uart_backlight_driver);
+	serdev_device_driver_unregister(&dell_uart_bl_serdev_driver);
+	serdev_device_remove(serdev);
 }
 
-module_init(dell_uart_bl_init);
-module_exit(dell_uart_bl_exit);
-MODULE_DEVICE_TABLE(acpi, dell_uart_bl_ids);
-MODULE_DESCRIPTION("Dell AIO Serial Backlight module");
-MODULE_AUTHOR("AceLan Kao <acelan.kao@canonical.com>");
+static struct platform_driver dell_uart_bl_pdev_driver = {
+	.probe = dell_uart_bl_pdev_probe,
+	.remove_new = dell_uart_bl_pdev_remove,
+	.driver = {
+		.name = "dell-uart-backlight",
+	},
+};
+module_platform_driver(dell_uart_bl_pdev_driver);
+
+MODULE_ALIAS("platform:dell-uart-backlight");
+MODULE_DESCRIPTION("Dell AIO Serial Backlight driver");
+MODULE_AUTHOR("Hans de Goede<hansg@kernel.org>");
 MODULE_LICENSE("GPL");
