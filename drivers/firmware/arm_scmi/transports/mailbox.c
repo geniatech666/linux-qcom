@@ -244,6 +244,7 @@ static int mailbox_chan_setup(struct scmi_chan_info *cinfo, struct device *dev,
 		}
 	}
 
+
 	cinfo->transport_info = smbox;
 	smbox->cinfo = cinfo;
 	mutex_init(&smbox->chan_lock);
@@ -326,8 +327,7 @@ static void mailbox_fetch_notification(struct scmi_chan_info *cinfo,
 static void mailbox_clear_channel(struct scmi_chan_info *cinfo)
 {
 	struct scmi_mailbox *smbox = cinfo->transport_info;
-	struct device *cdev = cinfo->dev;
-	struct mbox_chan *intr;
+	struct mbox_chan *intr_chan;
 	int ret;
 
 	core->shmem->clear_channel(smbox->shmem);
@@ -336,20 +336,18 @@ static void mailbox_clear_channel(struct scmi_chan_info *cinfo)
 		return;
 
 	if (smbox->chan_platform_receiver)
-		intr = smbox->chan_platform_receiver;
+		intr_chan = smbox->chan_platform_receiver;
 	else if (smbox->chan)
-		intr = smbox->chan;
-	else {
-		dev_err(cdev, "Channel INTR wrongly set?\n");
+		intr_chan = smbox->chan;
+	else
 		return;
-	}
 
-	ret = mbox_send_message(intr, NULL);
+	ret = mbox_send_message(intr_chan, NULL);
 	/* mbox_send_message returns non-negative value on success, so reset */
 	if (ret > 0)
 		ret = 0;
 
-	mbox_client_txdone(intr, ret);
+	mbox_client_txdone(intr_chan, ret);
 }
 
 static bool

@@ -243,7 +243,7 @@ static bool pci_endpoint_test_request_irq(struct pci_endpoint_test *test)
 	return true;
 
 fail:
-	switch (irq_type) {
+	switch (test->irq_type) {
 	case IRQ_TYPE_INTX:
 		dev_err(dev, "Failed to request IRQ %d for Legacy\n",
 			pci_irq_vector(pdev, i));
@@ -259,6 +259,9 @@ fail:
 			i + 1);
 		break;
 	}
+
+	test->num_irqs = i;
+	pci_endpoint_test_release_irq(test);
 
 	return false;
 }
@@ -280,10 +283,12 @@ static bool pci_endpoint_test_bar(struct pci_endpoint_test *test,
 	int size;
 	struct pci_dev *pdev = test->pdev;
 
+	size = pci_resource_len(pdev, barno);
+	if (!size)
+		return -ENODATA;
+
 	if (!test->bar[barno])
 		return false;
-
-	size = pci_resource_len(pdev, barno);
 
 	if (barno == test->test_reg_bar)
 		size = 0x4;
@@ -718,6 +723,7 @@ static bool pci_endpoint_test_set_irq(struct pci_endpoint_test *test,
 	if (!pci_endpoint_test_request_irq(test))
 		goto err;
 
+	irq_type = test->irq_type;
 	return true;
 
 err:

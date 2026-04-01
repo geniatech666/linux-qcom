@@ -499,32 +499,28 @@ static int fastrpc_map_get(struct fastrpc_map *map)
 
 
 static int fastrpc_map_lookup(struct fastrpc_user *fl, int fd,
-			u64 va, u64 len, struct fastrpc_map **ppmap, bool take_ref)
+			    struct fastrpc_map **ppmap)
 {
-	struct fastrpc_session_ctx *sess = fl->sctx;
 	struct fastrpc_map *map = NULL;
+	struct dma_buf *buf;
 	int ret = -ENOENT;
+
+	buf = dma_buf_get(fd);
+	if (IS_ERR(buf))
+		return PTR_ERR(buf);
 
 	spin_lock(&fl->lock);
 	list_for_each_entry(map, &fl->maps, node) {
-		if (map->fd != fd || va < (u64)map->va ||
-				va + len > (u64)map->va + map->size)
+		if (map->fd != fd || map->buf != buf)
 			continue;
-
-		if (take_ref) {
-			ret = fastrpc_map_get(map);
-			if (ret) {
-				dev_dbg(sess->dev, "%s: Failed to get map fd=%d ret=%d\n",
-					__func__, fd, ret);
-				break;
-			}
-		}
 
 		*ppmap = map;
 		ret = 0;
 		break;
 	}
 	spin_unlock(&fl->lock);
+
+	dma_buf_put(buf);
 
 	return ret;
 }
@@ -908,9 +904,8 @@ static const struct dma_buf_ops fastrpc_dma_buf_ops = {
 	.release = fastrpc_release,
 };
 
-static int fastrpc_map_create(struct fastrpc_user *fl, int fd,
-				u64 va, u64 len, u32 attr,
-				struct fastrpc_map **ppmap, bool take_ref)
+static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
+			      u64 len, u32 attr, struct fastrpc_map **ppmap)
 {
 	struct fastrpc_session_ctx *sess = fl->sctx;
 	struct fastrpc_map *map = NULL;
@@ -918,9 +913,6 @@ static int fastrpc_map_create(struct fastrpc_user *fl, int fd,
 	struct scatterlist *sgl = NULL;
 	struct device *dev = NULL;
 	int err = 0, sgl_index = 0;
-
-	if (!fastrpc_map_lookup(fl, fd, va, len, ppmap, take_ref))
-		return 0;
 
 	map = kzalloc(sizeof(*map), GFP_KERNEL);
 	if (!map)
@@ -976,7 +968,13 @@ static int fastrpc_map_create(struct fastrpc_user *fl, int fd,
 	for_each_sg(map->table->sgl, sgl, map->table->nents,
 		sgl_index)
 		map->size += sg_dma_len(sgl);
-	map->va = (void *)(uintptr_t)va;
+	if (len > map->size) {
+		dev_dbg(sess->dev, "Bad size passed len 0x%llx map size 0x%llx\n",
+				len, map->size);
+		err = -EINVAL;
+		goto map_err;
+	}
+	map->va = sg_virt(map->table->sgl);
 	map->len = len;
 
 	if (attr & FASTRPC_ATTR_SECUREMAP) {
@@ -1012,6 +1010,24 @@ attach_err:
 	dma_buf_put(map->buf);
 get_err:
 	fastrpc_map_put(map);
+
+	return err;
+}
+
+static int fastrpc_map_create(struct fastrpc_user *fl, int fd,
+			      u64 len, u32 attr, struct fastrpc_map **ppmap)
+{
+	struct fastrpc_session_ctx *sess = fl->sctx;
+	int err = 0;
+
+	if (!fastrpc_map_lookup(fl, fd, ppmap)) {
+		if (!fastrpc_map_get(*ppmap))
+			return 0;
+		dev_dbg(sess->dev, "%s: Failed to get map fd=%d\n",
+			__func__, fd);
+	}
+
+	err = fastrpc_map_attach(fl, fd, len, attr, ppmap);
 
 	return err;
 }
@@ -1084,17 +1100,17 @@ static int fastrpc_create_maps(struct fastrpc_invoke_ctx *ctx)
 	int i, err;
 
 	for (i = 0; i < ctx->nscalars; ++i) {
-		bool take_ref = true;
 
 		if (ctx->args[i].fd == 0 || ctx->args[i].fd == -1 ||
 		    ctx->args[i].length == 0)
 			continue;
 
-		if (i >= ctx->nbufs)
-			take_ref = false;
-		err = fastrpc_map_create(ctx->fl, ctx->args[i].fd,
-			 (u64)ctx->args[i].ptr, ctx->args[i].length,
-			 ctx->args[i].attr, &ctx->maps[i], take_ref);
+		if (i < ctx->nbufs)
+			err = fastrpc_map_create(ctx->fl, ctx->args[i].fd,
+				 ctx->args[i].length, ctx->args[i].attr, &ctx->maps[i]);
+		else
+			err = fastrpc_map_attach(ctx->fl, ctx->args[i].fd,
+				 ctx->args[i].length, ctx->args[i].attr, &ctx->maps[i]);
 		if (err) {
 			dev_err(dev, "Error Creating map %d\n", err);
 			return -EINVAL;
@@ -1257,6 +1273,7 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 	u64 *fdlist, *perf_dsp_list;
 	u32 *crclist, *poll;
 	int i, inbufs, outbufs, handles, perferr;
+	int ret = 0;
 
 	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
 	outbufs = REMOTE_SCALARS_OUTBUFS(ctx->sc);
@@ -1275,19 +1292,22 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 			u64 len = rpra[i].buf.len;
 
 			if (!kernel) {
-				if (copy_to_user((void __user *)dst, src, len))
-					return -EFAULT;
+				if (copy_to_user((void __user *)dst, src, len)) {
+					ret = -EFAULT;
+					goto cleanup_fdlist;
+				}
 			} else {
 				memcpy(dst, src, len);
 			}
 		}
 	}
 
+cleanup_fdlist:
 	/* Clean up fdlist which is updated by DSP */
 	for (i = 0; i < FASTRPC_MAX_FDLIST; i++) {
 		if (!fdlist[i])
 			break;
-		if (!fastrpc_map_lookup(fl, (int)fdlist[i], 0, 0, &mmap, false))
+		if (!fastrpc_map_lookup(fl, (int)fdlist[i], &mmap))
 			fastrpc_map_put(mmap);
 	}
 
@@ -1304,7 +1324,7 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
 			dev_info(fl->sctx->dev, "Warning: failed to copy perf data %d\n", perferr);
 	}
 
-	return 0;
+	return ret;
 }
 
 static int fastrpc_invoke_send(struct fastrpc_session_ctx *sctx,
@@ -1566,7 +1586,7 @@ static bool is_session_rejected(struct fastrpc_user *fl, bool unsigned_pd_reques
 		 * that does not support unsigned PD offload
 		 */
 		if (!fl->cctx->unsigned_support || !unsigned_pd_request) {
-			dev_err(&fl->cctx->rpdev->dev, "Error: Untrusted application trying to offload to signed PD");
+			dev_err(&fl->cctx->rpdev->dev, "Error: Untrusted application trying to offload to signed PD\n");
 			return true;
 		}
 	}
@@ -1702,7 +1722,7 @@ static int fastrpc_init_create_static_process(struct fastrpc_user *fl,
 							&src_perms,
 							fl->cctx->vmperms, fl->cctx->vmcount);
 			if (err) {
-				dev_err(fl->sctx->dev, "Failed to assign memory with phys 0x%llx size 0x%llx err %d",
+				dev_err(fl->sctx->dev, "Failed to assign memory with phys 0x%llx size 0x%llx err %d\n",
 					phys, size, err);
 				goto err_map;
 			}
@@ -1759,7 +1779,7 @@ err_invoke:
 		err = qcom_scm_assign_mem(phys, (u64)size,
 						&src_perms, &dst_perms, 1);
 		if (err)
-			dev_err(fl->sctx->dev, "Failed to assign memory phys 0x%llx size 0x%llx err %d",
+			dev_err(fl->sctx->dev, "Failed to assign memory phys 0x%llx size 0x%llx err %d\n",
 				phys, size, err);
 	}
 err_map:
@@ -1827,8 +1847,7 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
 	fl->pd = USER_PD;
 
 	if (init.filelen && init.filefd) {
-		err = fastrpc_map_create(fl, init.filefd, init.file,
-				init.filelen, 0, &map, true);
+		err = fastrpc_map_create(fl, init.filefd, init.filelen, 0, &map);
 		if (err)
 			goto err;
 	}
@@ -2360,7 +2379,7 @@ static int fastrpc_req_munmap(struct fastrpc_user *fl, char __user *argp)
 	}
 
 	req_msg.pgid = fl->client_id;
-	req_msg.size = map->len;
+	req_msg.size = map->size;
 	req_msg.vaddr = map->raddr;
 
 	args[0].ptr = (u64) (uintptr_t) &req_msg;
@@ -2480,8 +2499,7 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 			 */
 			return -EFAULT;
 	} else {
-		err = fastrpc_map_create(fl, req.fd, req.vaddrin, req.size,
-				0, &map, true);
+		err = fastrpc_map_create(fl, req.fd, req.size, 0, &map);
 		if (err) {
 			dev_err(dev, "failed to map buffer, fd = %d\n", req.fd);
 			return err;
@@ -2496,7 +2514,7 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 		args[0].length = sizeof(req_msg);
 
 		pages.addr = map->phys;
-		pages.size = map->len;
+		pages.size = map->size;
 
 		args[1].ptr = (u64) (uintptr_t) &pages;
 		args[1].length = sizeof(pages);
@@ -2509,7 +2527,7 @@ static int fastrpc_req_mmap(struct fastrpc_user *fl, char __user *argp)
 		ioctl.inv.args = (u64)args;
 		err = fastrpc_internal_invoke(fl, true, &ioctl);
 		if (err) {
-			dev_err(dev, "mmap error (len 0x%08llx)\n", map->len);
+			dev_err(dev, "mmap error (len 0x%08llx)\n", map->size);
 			goto err_invoke;
 		}
 
@@ -2613,8 +2631,7 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
 		return -EFAULT;
 
 	/* create SMMU mapping */
-	err = fastrpc_map_create(fl, req.fd, req.vaddrin, req.length,
-			0, &map, true);
+	err = fastrpc_map_create(fl, req.fd, req.length, 0, &map);
 	if (err) {
 		dev_err(dev, "failed to map buffer, fd = %d\n", req.fd);
 		return err;
