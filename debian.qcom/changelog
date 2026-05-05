@@ -1,3 +1,60 @@
+linux-qcom (6.8.0-1076.80) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1076.80 -proposed tracker (LP: #2151168)
+
+  * Miscellaneous upstream changes
+    - serial: qcom-geni: Fix RTS behavior with flow control
+    - arm64: dts: qcom: monza: update DTS and enable EMC2305 fan support
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Tue, 05 May 2026 12:37:26 +0200
+
+linux-qcom (6.8.0-1075.79) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1075.79 -proposed tracker (LP: #2150859)
+
+  * INVALID or PRIVATE BUG (LP: #2149837)
+    - hwmon: ina2xx: add INA232 support for Monza
+
+  * Miscellaneous upstream changes
+    - arm64: dts: qcom: fix dai link for lemans DP playback
+    - ASOC: qcom: sc8280xp: add DP0 jack widget for lemans
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Mon, 04 May 2026 16:58:45 +0200
+
+linux-qcom (6.8.0-1074.78) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1074.78 -proposed tracker (LP: #2150750)
+
+  * Miscellaneous upstream changes
+    - driver: bluetooth: hci_qca: revert disable HCI_AUTO_OFF
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Thu, 30 Apr 2026 16:25:45 +0200
+
+linux-qcom (6.8.0-1073.77) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1073.77 -proposed tracker (LP: #2150648)
+
+  * missing arduino,monza in monza dtb
+    - arm64: dts: qcom: add arduino,monza compatiblity
+
+  * Miscellaneous Ubuntu changes
+    - SAUCE: arm64: dts: qcom: lemans-amr: add ethernet0 alias
+
+  * Miscellaneous upstream changes
+    - Bluetooth: hci_qca: Cleanup on all setup failures
+    - arm64: dts: qcom: monaco-monza: configure ADV7535 interrupt GPIO as
+      pull-up
+    - arm64: dts: qcom: monaco: Fix UART10 pinconf
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Wed, 29 Apr 2026 17:46:52 +0200
+
+linux-qcom (6.8.0-1072.75) noble; urgency=medium
+
+  * INVALID or PRIVATE BUG (LP: #2142303)
+    - [Config] change CONFIG options for -rt
+
+ -- Masahiro Yamada <masahiro.yamada@canonical.com>  Wed, 15 Apr 2026 16:43:49 +0900
+
 linux-qcom (6.8.0-1071.74) noble; urgency=medium
 
   * noble/linux-qcom: 6.8.0-1071.74 -proposed tracker (LP: #2146989)
