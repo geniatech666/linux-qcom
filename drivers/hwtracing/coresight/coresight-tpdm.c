@@ -457,11 +457,6 @@ static int tpdm_enable(struct coresight_device *csdev, struct perf_event *event,
 		return -EBUSY;
 	}
 
-	if (!coresight_take_mode(csdev, mode)) {
-		spin_unlock(&drvdata->spinlock);
-		return -EBUSY;
-	}
-
 	ret = coresight_get_aggre_atid(csdev);
 	if (ret < 0) {
 		spin_unlock(&drvdata->spinlock);
@@ -527,7 +522,6 @@ static void tpdm_disable(struct coresight_device *csdev,
 	}
 
 	__tpdm_disable(drvdata);
-	coresight_set_mode(csdev, CS_MODE_DISABLED);
 	drvdata->enable = false;
 	coresight_csr_set_etr_atid(csdev, drvdata->traceid, false);
 	drvdata->traceid = 0;
