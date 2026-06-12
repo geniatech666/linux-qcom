@@ -1283,7 +1283,7 @@ static int qcom_swrm_startup(struct snd_pcm_substream *substream,
 		return ret;
 	}
 
-	sruntime = sdw_alloc_stream(dai->name);
+	sruntime = sdw_alloc_stream(dai->name, SDW_STREAM_PCM);
 	if (!sruntime) {
 		ret = -ENOMEM;
 		goto err_alloc;
