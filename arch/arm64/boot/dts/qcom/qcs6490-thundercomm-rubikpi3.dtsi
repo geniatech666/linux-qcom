@@ -63,6 +63,7 @@
 		#size-cells = <0>;
 		orientation-gpios = <&tlmm 140 GPIO_ACTIVE_HIGH>;
 		qcom,thermal-mitigation = <3000000 1500000 1000000 500000>;
+		qcom,batteryless;
 
 		connector@0 {
 			compatible = "usb-c-connector";
@@ -551,12 +552,12 @@
 };
 
 &qupv3_id_0 {
-	firmware-name = "qupv3fw.elf";
+	firmware-name = "qcom/qcs6490/qupv3fw.elf";
 	status = "okay";
 };
 
 &qupv3_id_1 {
-	firmware-name = "qupv3fw.elf";
+	firmware-name = "qcom/qcs6490/qupv3fw.elf";
 	status = "okay";
 };
 
