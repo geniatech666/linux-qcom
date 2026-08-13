@@ -25,6 +25,7 @@
 		ethernet0 = &ethernet0;
 		serial0 = &uart7;
 		serial1 = &uart10;
+		i2c0 = &i2c0;
 		i2c12 = &i2c12;
 	};
 
@@ -368,6 +369,10 @@
 	firmware-name = "qcom/qcs8300/a623_zap.mbn";
 };
 
+&i2c0 {
+	status = "okay";
+};
+
 &i2c12 {
 	pinctrl-0 = <&qup_i2c12_data_clk>, <&usb0_intr_state>;
 	pinctrl-names = "default";
@@ -507,6 +512,7 @@
 &pcie0_phy {
 	vdda-phy-supply = <&vreg_l6a>;
 	vdda-pll-supply = <&vreg_l5a>;
+	vdda-qref-supply = <&vreg_l4a>;
 
 	status = "okay";
 };
@@ -524,7 +530,8 @@
 
 &pcie1_phy {
 	vdda-phy-supply = <&vreg_l6a>;
-	vdda-pll-supply = <&vreg_l4a>;
+	vdda-pll-supply = <&vreg_l5a>;
+	vdda-qref-supply = <&vreg_l4a>;
 
 	status = "okay";
 };
