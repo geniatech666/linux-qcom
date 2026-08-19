@@ -1,3 +1,30 @@
+linux-qcom (6.8.0-1084.89) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1084.89 -proposed tracker (LP: #2163731)
+
+  * Miscellaneous upstream changes
+    - arm64: dts: qcs9075-iq-9075-evk: Fix USB0 Type-C role-switch and SS
+      connectivity
+    - usb: typec: hd3ss3220: Add VBUS control, port type config and wakeup
+      support
+    - Revert "arm64: dts: qcom: monaco-monza: Enable I2C0 for 40-pin JHAT
+      connector"
+    - arm64: dts: qcom: monaco-monza: Enable JHAT 40-pin HAT accessories
+    - arm64: dts: qcom: monaco--monza: Add label to sound node
+    - arm64: dts: qcom: monaco-arduino-monza: add 3v3 fixed regulator
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Wed, 19 Aug 2026 10:02:24 +0200
+
+linux-qcom (6.8.0-1083.88) noble; urgency=medium
+
+  * noble/linux-qcom: 6.8.0-1083.88 -proposed tracker (LP: #2163656)
+
+  * Miscellaneous upstream changes
+    - arm64: dts: qcom: monaco-monza: Add Refgen votes for PCIe PHY
+    - ASoC: qcom: sc8280xp: add changes required for monaco-monza
+
+ -- Kuba Pawlak <kuba.pawlak@canonical.com>  Mon, 17 Aug 2026 18:15:28 +0200
+
 linux-qcom (6.8.0-1082.87) noble; urgency=medium
 
   * noble/linux-qcom: 6.8.0-1082.87 -proposed tracker (LP: #2163403)

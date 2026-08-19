@@ -25,6 +25,7 @@
 		ethernet0 = &ethernet0;
 		serial0 = &uart7;
 		serial1 = &uart10;
+		spi0 = &spi3;
 		i2c0 = &i2c0;
 		i2c12 = &i2c12;
 	};
@@ -69,6 +70,13 @@
 		enable-active-high;
 		regulator-always-on;
 	};
+
+       vdc_3v3: regulator-3v3 {
+               compatible = "regulator-fixed";
+               regulator-name = "vdc_3v3";
+               regulator-min-microvolt = <3300000>;
+               regulator-max-microvolt = <3300000>;
+       };
 
 	edp-connector {
 		compatible = "dp-connector";
@@ -369,10 +377,6 @@
 	firmware-name = "qcom/qcs8300/a623_zap.mbn";
 };
 
-&i2c0 {
-	status = "okay";
-};
-
 &i2c12 {
 	pinctrl-0 = <&qup_i2c12_data_clk>, <&usb0_intr_state>;
 	pinctrl-names = "default";
@@ -513,6 +517,7 @@
 	vdda-phy-supply = <&vreg_l6a>;
 	vdda-pll-supply = <&vreg_l5a>;
 	vdda-qref-supply = <&vreg_l4a>;
+	vdda-refgen-supply = <&vreg_l7a>;
 
 	status = "okay";
 };
@@ -532,7 +537,13 @@
 	vdda-phy-supply = <&vreg_l6a>;
 	vdda-pll-supply = <&vreg_l5a>;
 	vdda-qref-supply = <&vreg_l4a>;
+	vdda-refgen-supply = <&vreg_l7a>;
 
+	status = "okay";
+};
+
+/* JHAT 40-pin I2C0 */
+&i2c0 {
 	status = "okay";
 };
 
@@ -791,6 +802,11 @@
 		bias-pull-down;
 	};
 
+};
+
+/* JHAT 40-pin SPI */
+&spi3 {
+	status = "okay";
 };
 
 &tlmm {
